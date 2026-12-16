@@ -96,7 +96,7 @@ public class RadioClient {
                     var mc = Minecraft.getInstance();
                     mc.execute(() -> {
                         if (mc.player != null) mc.player.displayClientMessage(
-                                net.minecraft.network.chat.Component.literal("Радио: " + e.getMessage()), true);
+                                net.minecraft.network.chat.Component.literal("Радио: " + e.getMessage()), false);
                     });
                     throw new java.util.concurrent.CompletionException(e);
                 }

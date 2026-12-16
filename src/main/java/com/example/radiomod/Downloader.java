@@ -40,4 +40,25 @@ class Downloader {
         }
         throw new IOException("слишком много редиректов");
     }
+
+    /** Идёт по редиректам короткой ссылки и возвращает конечный адрес (без скачивания страницы). */
+    static String resolveRedirect(String url) throws IOException {
+        URI uri = URI.create(url);
+        for (int hop = 0; hop < 5; hop++) {
+            InetAddress ip = InetAddress.getByName(uri.getHost());
+            if (ip.isLoopbackAddress() || ip.isSiteLocalAddress() || ip.isLinkLocalAddress() || ip.isAnyLocalAddress())
+                throw new IOException("локальные адреса запрещены");
+            HttpURLConnection c = (HttpURLConnection) uri.toURL().openConnection();
+            c.setInstanceFollowRedirects(false);
+            c.setConnectTimeout(10000);
+            c.setReadTimeout(15000);
+            c.setRequestProperty("User-Agent", "Mozilla/5.0 RadioMod");
+            int code = c.getResponseCode();
+            String next = c.getHeaderField("Location");
+            c.disconnect();
+            if (code < 300 || code >= 400 || next == null) return uri.toString();
+            uri = uri.resolve(next);
+        }
+        throw new IOException("слишком много редиректов");
+    }
 }

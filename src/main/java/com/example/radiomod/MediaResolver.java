@@ -25,6 +25,15 @@ class MediaResolver {
     static byte[] load(String url) throws IOException {
         URI uri = URI.create(url);
         String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase();
+        if (host.equals("on.soundcloud.com")) {
+            // короткая ссылка из приложения: разворачиваем в обычную и убираем utm-мусор
+            url = Downloader.resolveRedirect(url);
+            int q = url.indexOf('?');
+            if (q >= 0) url = url.substring(0, q);
+            uri = URI.create(url);
+            host = uri.getHost() == null ? "" : uri.getHost().toLowerCase();
+            if (!SC_HOSTS.contains(host)) throw new IOException("короткая ссылка ведёт не на SoundCloud");
+        }
         if (YT_HOSTS.contains(host)) throw new IOException("YouTube не поддерживается");
         if (host.equals("open.spotify.com")) {
             if (!uri.getPath().contains("/track/")) throw new IOException("нужна ссылка на один трек Spotify");
@@ -35,7 +44,10 @@ class MediaResolver {
             if (!"track".equals(str(t, "kind"))) throw new IOException("нужна ссылка на один трек SoundCloud");
             return track(t);
         }
-        return Downloader.get(url);
+        byte[] data = Downloader.get(url);
+        if (data.length > 0 && (data[0] == '<' || data[0] == '{'))
+            throw new IOException("ссылка ведёт на сайт, а не на MP3-файл");
+        return data;
     }
 
     // Из Spotify берём только название трека (звук Spotify защищён), и ищем его на SoundCloud
