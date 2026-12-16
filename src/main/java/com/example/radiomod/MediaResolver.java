@@ -92,9 +92,10 @@ class MediaResolver {
                 String mime = str(f, "mime_type");
                 seen.append(protocol).append(' ').append(mime).append("; ");
                 if (protocol.contains("encrypted")) encrypted = true;
-                if (protocol.equals("progressive") && mime.startsWith("audio/mpeg")) {
+                boolean isMp3 = mime.equals("audio/mpeg") || mime.startsWith("audio/mpeg;");
+                if (protocol.equals("progressive") && isMp3) {
                     if (progressive == null) progressive = tc;
-                } else if (protocol.equals("hls") && mime.startsWith("audio/mpeg")) {
+                } else if (protocol.equals("hls") && isMp3) {
                     if (hlsMp3 == null) hlsMp3 = tc;
                 } else if (protocol.equals("hls") && mime.startsWith("audio/mp4") && mime.contains("mp4a")) {
                     if (hlsAac == null || str(tc, "preset").contains("160")) hlsAac = tc;
