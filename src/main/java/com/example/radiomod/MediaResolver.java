@@ -81,6 +81,8 @@ class MediaResolver {
 
     private static Source track(JsonObject t) throws IOException {
         JsonObject progressive = null, hlsMp3 = null, hlsAac = null;
+        boolean encrypted = false;
+        StringBuilder seen = new StringBuilder();
         JsonObject media = t.getAsJsonObject("media");
         if (media != null) {
             for (JsonElement e : media.getAsJsonArray("transcodings")) {
@@ -88,6 +90,8 @@ class MediaResolver {
                 JsonObject f = tc.getAsJsonObject("format");
                 String protocol = str(f, "protocol");
                 String mime = str(f, "mime_type");
+                seen.append(protocol).append(' ').append(mime).append("; ");
+                if (protocol.contains("encrypted")) encrypted = true;
                 if (protocol.equals("progressive") && mime.startsWith("audio/mpeg")) {
                     if (progressive == null) progressive = tc;
                 } else if (protocol.equals("hls") && mime.startsWith("audio/mpeg")) {
@@ -97,16 +101,23 @@ class MediaResolver {
                 }
             }
         }
+        com.mojang.logging.LogUtils.getLogger().info("Radio: transcodings: {}", seen);
         String auth = str(t, "track_authorization");
-        if (progressive != null) return mp3(Downloader.get(streamUrl(progressive, auth)));
-        if (hlsMp3 != null) {
-            Hls.Media m = Hls.fetch(streamUrl(hlsMp3, auth));
-            return mp3(Hls.joinMp3(m.segments()));
-        }
-        if (hlsAac != null) {
-            Hls.Media m = Hls.fetch(streamUrl(hlsAac, auth));
-            if (m.init() == null) throw new IOException("AAC в формате .ts пока не поддерживается");
-            return skip -> new AacStream(m.init(), m.segments(), skip);
+        try {
+            if (progressive != null) return mp3(Downloader.get(streamUrl(progressive, auth)));
+            if (hlsMp3 != null) {
+                Hls.Media m = Hls.fetch(streamUrl(hlsMp3, auth));
+                return mp3(Hls.joinMp3(m.segments()));
+            }
+            if (hlsAac != null) {
+                Hls.Media m = Hls.fetch(streamUrl(hlsAac, auth));
+                if (m.init() == null) throw new IOException("AAC в формате .ts пока не поддерживается");
+                return skip -> new AacStream(m.init(), m.segments(), skip);
+            }
+        } catch (IOException e) {
+            if (encrypted && e.getMessage() != null && e.getMessage().contains("HTTP 404"))
+                throw new IOException("трек защищён SoundCloud (только зашифрованный HLS), его нельзя проиграть");
+            throw e;
         }
         throw new IOException("у трека нет поддерживаемого потока (только Opus или шифрованный HLS)");
     }
