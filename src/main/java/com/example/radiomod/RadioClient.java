@@ -93,6 +93,7 @@ public class RadioClient {
                     double skip = Math.max(0, level.getGameTime() - start) / 20.0;
                     return source.open(skip);
                 } catch (Exception e) {
+                    com.mojang.logging.LogUtils.getLogger().error("Radio: не удалось загрузить {}", url, e);
                     var mc = Minecraft.getInstance();
                     mc.execute(() -> {
                         if (mc.player != null) mc.player.displayClientMessage(
