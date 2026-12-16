@@ -1,0 +1,43 @@
+package com.example.radiomod;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.URI;
+
+class Downloader {
+    private static final int LIMIT = 30 * 1024 * 1024;
+
+    static byte[] get(String url) throws IOException {
+        URI uri = URI.create(url);
+        for (int redirect = 0; redirect < 5; redirect++) {
+            String scheme = uri.getScheme();
+            if (!"http".equals(scheme) && !"https".equals(scheme)) throw new IOException("нужна http(s) ссылка");
+            // не даём чужой ссылке лезть в локальную сеть игрока
+            InetAddress ip = InetAddress.getByName(uri.getHost());
+            if (ip.isLoopbackAddress() || ip.isSiteLocalAddress() || ip.isLinkLocalAddress() || ip.isAnyLocalAddress())
+                throw new IOException("локальные адреса запрещены");
+
+            HttpURLConnection c = (HttpURLConnection) uri.toURL().openConnection();
+            c.setInstanceFollowRedirects(false);
+            c.setConnectTimeout(10000);
+            c.setReadTimeout(15000);
+            c.setRequestProperty("User-Agent", "Mozilla/5.0 RadioMod");
+            int code = c.getResponseCode();
+            if (code >= 300 && code < 400) {
+                String next = c.getHeaderField("Location");
+                if (next == null) throw new IOException("плохой редирект");
+                uri = uri.resolve(next);
+                continue;
+            }
+            if (code != 200) throw new IOException("ошибка HTTP " + code);
+            try (InputStream in = c.getInputStream()) {
+                byte[] data = in.readNBytes(LIMIT + 1);
+                if (data.length > LIMIT) throw new IOException("файл больше 30 МБ");
+                return data;
+            }
+        }
+        throw new IOException("слишком много редиректов");
+    }
+}

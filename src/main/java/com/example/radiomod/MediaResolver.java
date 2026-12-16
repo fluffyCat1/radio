@@ -1,0 +1,120 @@
+package com.example.radiomod;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/** SoundCloud и Spotify (поиск по названию на SoundCloud) без внешних программ; остальное качается напрямую. */
+class MediaResolver {
+    private static final Set<String> SC_HOSTS = Set.of("soundcloud.com", "www.soundcloud.com", "m.soundcloud.com");
+    private static final Set<String> YT_HOSTS = Set.of("youtube.com", "www.youtube.com", "m.youtube.com",
+            "music.youtube.com", "youtu.be");
+    private static final Pattern SCRIPT = Pattern.compile("<script[^>]+src=\"(https://a-v2\\.sndcdn\\.com/assets/[^\"]+\\.js)\"");
+    private static final Pattern CLIENT_ID = Pattern.compile("client_id\\s*[:=]\\s*\"([a-zA-Z0-9]{32})\"");
+    private static volatile String clientId;
+
+    static byte[] load(String url) throws IOException {
+        URI uri = URI.create(url);
+        String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase();
+        if (YT_HOSTS.contains(host)) throw new IOException("YouTube не поддерживается");
+        if (host.equals("open.spotify.com")) {
+            if (!uri.getPath().contains("/track/")) throw new IOException("нужна ссылка на один трек Spotify");
+            return track(search(spotifyTitle(url)));
+        }
+        if (SC_HOSTS.contains(host)) {
+            JsonObject t = api("resolve", "url=" + enc(url));
+            if (!"track".equals(str(t, "kind"))) throw new IOException("нужна ссылка на один трек SoundCloud");
+            return track(t);
+        }
+        return Downloader.get(url);
+    }
+
+    // Из Spotify берём только название трека (звук Spotify защищён), и ищем его на SoundCloud
+    private static String spotifyTitle(String url) throws IOException {
+        byte[] json = Downloader.get("https://open.spotify.com/oembed?url=" + enc(url));
+        try {
+            return JsonParser.parseString(new String(json, StandardCharsets.UTF_8))
+                    .getAsJsonObject().get("title").getAsString();
+        } catch (RuntimeException e) {
+            throw new IOException("Spotify не отдал название трека");
+        }
+    }
+
+    private static JsonObject search(String query) throws IOException {
+        JsonArray found = api("search/tracks", "limit=5&q=" + enc(query)).getAsJsonArray("collection");
+        for (JsonElement e : found) {
+            JsonObject t = e.getAsJsonObject();
+            if ("track".equals(str(t, "kind")) && !"SNIPPET".equals(str(t, "policy"))) return t;
+        }
+        throw new IOException("трек «" + query + "» не найден на SoundCloud");
+    }
+
+    private static byte[] track(JsonObject t) throws IOException {
+        String stream = null;
+        JsonObject media = t.getAsJsonObject("media");
+        if (media != null) {
+            for (JsonElement e : media.getAsJsonArray("transcodings")) {
+                JsonObject tc = e.getAsJsonObject();
+                JsonObject f = tc.getAsJsonObject("format");
+                if ("progressive".equals(str(f, "protocol")) && str(f, "mime_type").startsWith("audio/mpeg")) {
+                    stream = str(tc, "url");
+                    break;
+                }
+            }
+        }
+        if (stream == null) throw new IOException("у трека нет MP3-потока (только HLS)");
+        String auth = str(t, "track_authorization");
+        JsonObject s = fetchJson(stream + "?client_id=" + clientId()
+                + (auth.isEmpty() ? "" : "&track_authorization=" + enc(auth)));
+        return Downloader.get(str(s, "url"));
+    }
+
+    /** Запрос к api-v2; при протухшем client_id получаем новый и повторяем один раз. */
+    private static JsonObject api(String path, String params) throws IOException {
+        String base = "https://api-v2.soundcloud.com/" + path + "?" + params + "&client_id=";
+        try {
+            return fetchJson(base + clientId());
+        } catch (IOException e) {
+            if (e.getMessage() == null || !e.getMessage().contains("HTTP 40")) throw e;
+            clientId = null;
+            return fetchJson(base + clientId());
+        }
+    }
+
+    private static JsonObject fetchJson(String url) throws IOException {
+        try {
+            return JsonParser.parseString(new String(Downloader.get(url), StandardCharsets.UTF_8)).getAsJsonObject();
+        } catch (RuntimeException e) {
+            throw new IOException("SoundCloud вернул странный ответ");
+        }
+    }
+
+    /** Публичный client_id берём из скриптов главной страницы SoundCloud. */
+    private static synchronized String clientId() throws IOException {
+        if (clientId != null) return clientId;
+        String html = new String(Downloader.get("https://soundcloud.com"), StandardCharsets.UTF_8);
+        java.util.List<String> scripts = new java.util.ArrayList<>();
+        Matcher m = SCRIPT.matcher(html);
+        while (m.find()) scripts.add(m.group(1));
+        for (int i = scripts.size() - 1; i >= 0; i--) {
+            Matcher c = CLIENT_ID.matcher(new String(Downloader.get(scripts.get(i)), StandardCharsets.UTF_8));
+            if (c.find()) return clientId = c.group(1);
+        }
+        throw new IOException("не удалось получить доступ к SoundCloud");
+    }
+
+    private static String str(JsonObject o, String key) {
+        return o != null && o.has(key) && !o.get(key).isJsonNull() ? o.get(key).getAsString() : "";
+    }
+
+    private static String enc(String s) { return URLEncoder.encode(s, StandardCharsets.UTF_8); }
+}
