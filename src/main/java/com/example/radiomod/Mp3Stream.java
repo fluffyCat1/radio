@@ -17,6 +17,7 @@ class Mp3Stream implements AudioStream {
     private final Decoder decoder = new Decoder();
     private final AudioFormat format;
     private short[] pending;
+    private int pendingOffset;
 
     Mp3Stream(byte[] data, double skipSeconds) throws IOException {
         bitstream = new Bitstream(new ByteArrayInputStream(data));
@@ -61,10 +62,20 @@ class Mp3Stream implements AudioStream {
 
     @Override
     public ByteBuffer read(int size) throws IOException {
-        ByteBuffer buf = BufferUtils.createByteBuffer(size + 8192);
-        while (pending != null && buf.position() < size) {
-            for (short s : pending) buf.putShort(s);
-            pending = nextFrame();
+        if (size <= 0) return ByteBuffer.allocate(0);
+        // AudioStream.read(size) must never return more than requested. A decoded
+        // MP3 frame is usually larger than Minecraft's mixer buffer, so retain
+        // the unread tail and continue it on the next call.
+        int capacity = size & ~1;
+        if (capacity == 0) return ByteBuffer.allocate(0);
+        ByteBuffer buf = BufferUtils.createByteBuffer(capacity);
+        while (pending != null && buf.remaining() >= 2) {
+            int count = Math.min(pending.length - pendingOffset, buf.remaining() / 2);
+            for (int i = 0; i < count; i++) buf.putShort(pending[pendingOffset++]);
+            if (pendingOffset >= pending.length) {
+                pending = nextFrame();
+                pendingOffset = 0;
+            }
         }
         if (buf.position() == 0) return null;
         buf.flip();

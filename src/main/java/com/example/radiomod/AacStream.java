@@ -20,9 +20,8 @@ class AacStream implements AudioStream {
     private final AudioFormat format;
     private int next;
     private int rate;
-    private int dropped;
-    private byte[] pcm = new byte[0];
-    private int pcmPosition;
+    private short[] pending;
+    private int pendingOffset;
 
     AacStream(byte[] init, List<byte[]> segments, double skipSeconds) throws IOException {
         try {
@@ -30,59 +29,35 @@ class AacStream implements AudioStream {
         } catch (IOException e) {
             throw e;
         } catch (Exception e) {
-            throw new IOException("не удалось запустить AAC-декодер", e);
+            throw new IOException("не удалось запустить AAC-декодер");
         }
-
         for (byte[] seg : segments) parseSegment(seg, frames);
-        if (frames.isEmpty()) {
-            throw new IOException("в сегментах нет AAC-кадров (формат не поддерживается)");
+        if (frames.isEmpty()) throw new IOException("в сегментах нет AAC-кадров (формат не поддерживается)");
+
+        double skipped = 0;
+        short[] first;
+        while ((first = nextPcm()) != null) {
+            skipped += first.length / (double) rate;
+            if (skipped > skipSeconds) break;
         }
-
-        // Decode up front; read() only copies ready PCM data.
-        java.io.ByteArrayOutputStream decoded = new java.io.ByteArrayOutputStream();
-        short[] samples;
-        while ((samples = nextPcm()) != null) {
-            for (short sample : samples) {
-                decoded.write(sample & 0xff);
-                decoded.write((sample >>> 8) & 0xff);
-            }
-        }
-
-        if (rate <= 0) {
-            throw new IOException("AAC-декодер не вернул корректную частоту дискретизации");
-        }
-
-        byte[] allPcm = decoded.toByteArray();
-        long skipSamples = Math.max(0L, (long) (Math.max(0.0, skipSeconds) * rate));
-        long skipBytes = Math.min((long) allPcm.length, skipSamples * 2L);
-        int skip = (int) (skipBytes & ~1L);
-        pcm = Arrays.copyOfRange(allPcm, skip, allPcm.length);
-        format = new AudioFormat(rate, 16, 1, true, false);
-
-        com.mojang.logging.LogUtils.getLogger().info("Radio: AAC кадров {}, пропущено {}, PCM {} байт",
-                frames.size(), dropped, pcm.length);
+        pending = first;
+        format = new AudioFormat(rate == 0 ? 44100 : rate, 16, 1, true, false);
     }
 
     // ---------- декодирование ----------
 
     private short[] nextPcm() {
         while (next < frames.size()) {
-            int frameIndex = next++;
             try {
-                decoder.decodeFrame(frames.get(frameIndex), sb);
+                decoder.decodeFrame(frames.get(next++), sb);
             } catch (Exception e) {
-                dropped++;
-                continue;
+                continue;                                   // битый кадр пропускаем
             }
-
             byte[] d = sb.getData();
             int ch = Math.max(1, sb.getChannels());
             int n = d.length / 2 / ch;
             if (n == 0) continue;
-
-            int sampleRate = sb.getSampleRate();
-            if (sampleRate > 0) rate = sampleRate;
-
+            rate = sb.getSampleRate();
             boolean be = sb.isBigEndian();
             short[] out = new short[n];
             for (int i = 0; i < n; i++) {
@@ -100,27 +75,32 @@ class AacStream implements AudioStream {
     }
 
     @Override
-    public AudioFormat getFormat() {
-        return format;
-    }
+    public AudioFormat getFormat() { return format; }
 
     @Override
     public ByteBuffer read(int size) {
-        if (pcmPosition >= pcm.length) return null;
-        int length = Math.min(Math.max(0, size), pcm.length - pcmPosition) & ~1;
-        if (length <= 0) return null;
-
-        ByteBuffer buffer = BufferUtils.createByteBuffer(length);
-        buffer.put(pcm, pcmPosition, length);
-        pcmPosition += length;
-        buffer.flip();
-        return buffer;
+        if (size <= 0) return ByteBuffer.allocate(0);
+        // AAC frames are larger than the mixer's requested read size. Keep a
+        // cursor into the decoded PCM frame instead of overflowing the buffer
+        // or dropping/overrunning samples at frame boundaries.
+        int capacity = size & ~1;
+        if (capacity == 0) return ByteBuffer.allocate(0);
+        ByteBuffer buf = BufferUtils.createByteBuffer(capacity);
+        while (pending != null && buf.remaining() >= 2) {
+            int count = Math.min(pending.length - pendingOffset, buf.remaining() / 2);
+            for (int i = 0; i < count; i++) buf.putShort(pending[pendingOffset++]);
+            if (pendingOffset >= pending.length) {
+                pending = nextPcm();
+                pendingOffset = 0;
+            }
+        }
+        if (buf.position() == 0) return null;
+        buf.flip();
+        return buf;
     }
 
     @Override
-    public void close() {
-        // Decoded PCM is kept until the stream is closed by its owner.
-    }
+    public void close() { }
 
     // ---------- разбор init.mp4: достаём AudioSpecificConfig из esds ----------
 
