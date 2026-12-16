@@ -11,6 +11,7 @@ import javax.sound.sampled.AudioFormat;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 
 class Mp3Stream implements AudioStream {
     private final Bitstream bitstream;
@@ -62,16 +63,16 @@ class Mp3Stream implements AudioStream {
 
     @Override
     public ByteBuffer read(int size) throws IOException {
-        if (size <= 0) return ByteBuffer.allocate(0);
-        // AudioStream.read(size) must never return more than requested. A decoded
-        // MP3 frame is usually larger than Minecraft's mixer buffer, so retain
-        // the unread tail and continue it on the next call.
-        int capacity = size & ~1;
-        if (capacity == 0) return ByteBuffer.allocate(0);
-        ByteBuffer buf = BufferUtils.createByteBuffer(capacity);
-        while (pending != null && buf.remaining() >= 2) {
-            int count = Math.min(pending.length - pendingOffset, buf.remaining() / 2);
-            for (int i = 0; i < count; i++) buf.putShort(pending[pendingOffset++]);
+        // AudioFormat объявлен little-endian: PCM должен иметь тот же порядок байтов.
+        // Остаток MP3-кадра переносится в следующий read(), без потери и переполнения.
+        int capacity = Math.max(0, size) & ~1;
+        if (capacity == 0) return ByteBuffer.allocate(0).order(ByteOrder.LITTLE_ENDIAN);
+
+        ByteBuffer buf = BufferUtils.createByteBuffer(capacity).order(ByteOrder.LITTLE_ENDIAN);
+        while (buf.remaining() >= 2 && pending != null) {
+            while (pendingOffset < pending.length && buf.remaining() >= 2) {
+                buf.putShort(pending[pendingOffset++]);
+            }
             if (pendingOffset >= pending.length) {
                 pending = nextFrame();
                 pendingOffset = 0;

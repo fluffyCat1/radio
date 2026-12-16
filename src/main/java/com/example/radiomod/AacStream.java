@@ -8,6 +8,7 @@ import org.lwjgl.BufferUtils;
 import javax.sound.sampled.AudioFormat;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -79,16 +80,16 @@ class AacStream implements AudioStream {
 
     @Override
     public ByteBuffer read(int size) {
-        if (size <= 0) return ByteBuffer.allocate(0);
-        // AAC frames are larger than the mixer's requested read size. Keep a
-        // cursor into the decoded PCM frame instead of overflowing the buffer
-        // or dropping/overrunning samples at frame boundaries.
-        int capacity = size & ~1;
-        if (capacity == 0) return ByteBuffer.allocate(0);
-        ByteBuffer buf = BufferUtils.createByteBuffer(capacity);
-        while (pending != null && buf.remaining() >= 2) {
-            int count = Math.min(pending.length - pendingOffset, buf.remaining() / 2);
-            for (int i = 0; i < count; i++) buf.putShort(pending[pendingOffset++]);
+        // AudioFormat объявлен little-endian. Храним позицию внутри кадра,
+        // чтобы каждый read() возвращал не больше запрошенного и не терял хвост кадра.
+        int capacity = Math.max(0, size) & ~1;
+        if (capacity == 0) return ByteBuffer.allocate(0).order(ByteOrder.LITTLE_ENDIAN);
+
+        ByteBuffer buf = BufferUtils.createByteBuffer(capacity).order(ByteOrder.LITTLE_ENDIAN);
+        while (buf.remaining() >= 2 && pending != null) {
+            while (pendingOffset < pending.length && buf.remaining() >= 2) {
+                buf.putShort(pending[pendingOffset++]);
+            }
             if (pendingOffset >= pending.length) {
                 pending = nextPcm();
                 pendingOffset = 0;
