@@ -31,7 +31,7 @@ class Downloader {
                 uri = uri.resolve(next);
                 continue;
             }
-            if (code != 200) throw new IOException("ошибка HTTP " + code);
+            if (code != 200) throw new IOException("ошибка HTTP " + code + " (" + uri.getHost() + uri.getPath() + ")");
             try (InputStream in = c.getInputStream()) {
                 byte[] data = in.readNBytes(LIMIT + 1);
                 if (data.length > LIMIT) throw new IOException("файл больше 30 МБ");
