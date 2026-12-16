@@ -15,6 +15,15 @@ import java.util.regex.Pattern;
 
 /** SoundCloud и Spotify (поиск по названию на SoundCloud) без внешних программ; остальное качается напрямую. */
 class MediaResolver {
+    /** Источник звука: умеет открыть поток, пропустив уже сыгранные секунды. */
+    interface Source {
+        net.minecraft.client.sounds.AudioStream open(double skipSeconds) throws IOException;
+    }
+
+    private static Source mp3(byte[] data) {
+        return skip -> new Mp3Stream(data, skip);
+    }
+
     private static final Set<String> SC_HOSTS = Set.of("soundcloud.com", "www.soundcloud.com", "m.soundcloud.com");
     private static final Set<String> YT_HOSTS = Set.of("youtube.com", "www.youtube.com", "m.youtube.com",
             "music.youtube.com", "youtu.be");
@@ -22,7 +31,7 @@ class MediaResolver {
     private static final Pattern CLIENT_ID = Pattern.compile("client_id\\s*[:=]\\s*\"([a-zA-Z0-9]{32})\"");
     private static volatile String clientId;
 
-    static byte[] load(String url) throws IOException {
+    static Source load(String url) throws IOException {
         URI uri = URI.create(url);
         String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase();
         if (host.equals("on.soundcloud.com")) {
@@ -47,7 +56,7 @@ class MediaResolver {
         byte[] data = Downloader.get(url);
         if (data.length > 0 && (data[0] == '<' || data[0] == '{'))
             throw new IOException("ссылка ведёт на сайт, а не на MP3-файл");
-        return data;
+        return mp3(data);
     }
 
     // Из Spotify берём только название трека (звук Spotify защищён), и ищем его на SoundCloud
@@ -70,24 +79,42 @@ class MediaResolver {
         throw new IOException("трек «" + query + "» не найден на SoundCloud");
     }
 
-    private static byte[] track(JsonObject t) throws IOException {
-        String stream = null;
+    private static Source track(JsonObject t) throws IOException {
+        JsonObject progressive = null, hlsMp3 = null, hlsAac = null;
         JsonObject media = t.getAsJsonObject("media");
         if (media != null) {
             for (JsonElement e : media.getAsJsonArray("transcodings")) {
                 JsonObject tc = e.getAsJsonObject();
                 JsonObject f = tc.getAsJsonObject("format");
-                if ("progressive".equals(str(f, "protocol")) && str(f, "mime_type").startsWith("audio/mpeg")) {
-                    stream = str(tc, "url");
-                    break;
+                String protocol = str(f, "protocol");
+                String mime = str(f, "mime_type");
+                if (protocol.equals("progressive") && mime.startsWith("audio/mpeg")) {
+                    if (progressive == null) progressive = tc;
+                } else if (protocol.equals("hls") && mime.startsWith("audio/mpeg")) {
+                    if (hlsMp3 == null) hlsMp3 = tc;
+                } else if (protocol.equals("hls") && mime.startsWith("audio/mp4") && mime.contains("mp4a")) {
+                    if (hlsAac == null || str(tc, "preset").contains("160")) hlsAac = tc;
                 }
             }
         }
-        if (stream == null) throw new IOException("у трека нет MP3-потока (только HLS)");
         String auth = str(t, "track_authorization");
-        JsonObject s = fetchJson(stream + "?client_id=" + clientId()
+        if (progressive != null) return mp3(Downloader.get(streamUrl(progressive, auth)));
+        if (hlsMp3 != null) {
+            Hls.Media m = Hls.fetch(streamUrl(hlsMp3, auth));
+            return mp3(Hls.joinMp3(m.segments()));
+        }
+        if (hlsAac != null) {
+            Hls.Media m = Hls.fetch(streamUrl(hlsAac, auth));
+            if (m.init() == null) throw new IOException("AAC в формате .ts пока не поддерживается");
+            return skip -> new AacStream(m.init(), m.segments(), skip);
+        }
+        throw new IOException("у трека нет поддерживаемого потока (только Opus или шифрованный HLS)");
+    }
+
+    private static String streamUrl(JsonObject transcoding, String auth) throws IOException {
+        JsonObject s = fetchJson(str(transcoding, "url") + "?client_id=" + clientId()
                 + (auth.isEmpty() ? "" : "&track_authorization=" + enc(auth)));
-        return Downloader.get(str(s, "url"));
+        return str(s, "url");
     }
 
     /** Запрос к api-v2; при протухшем client_id получаем новый и повторяем один раз. */

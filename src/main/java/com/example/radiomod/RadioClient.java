@@ -88,10 +88,10 @@ public class RadioClient {
             var level = radio.getLevel();
             return CompletableFuture.supplyAsync(() -> {
                 try {
-                    byte[] data = MediaResolver.load(url);
+                    MediaResolver.Source source = MediaResolver.load(url);
                     // пропускаем уже проигранное, чтобы все слышали одно и то же место
                     double skip = Math.max(0, level.getGameTime() - start) / 20.0;
-                    return (AudioStream) new Mp3Stream(data, skip);
+                    return source.open(skip);
                 } catch (Exception e) {
                     var mc = Minecraft.getInstance();
                     mc.execute(() -> {

@@ -26,5 +26,9 @@ dependencies {
     jarJar(implementation('javazoom:jlayer:[1.0.1,)')) {
         version { prefer '1.0.1' }
     }
+    jarJar(implementation('net.sourceforge.jaadec:jaad:[0.8.4,)')) {
+        version { prefer '0.8.4' }
+    }
     additionalRuntimeClasspath 'javazoom:jlayer:1.0.1'
+    additionalRuntimeClasspath 'net.sourceforge.jaadec:jaad:0.8.4'
 }
