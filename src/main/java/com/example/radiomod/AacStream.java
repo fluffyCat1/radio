@@ -148,7 +148,16 @@ class AacStream implements AudioStream {
     // ---------- разбор фрагментов: moof/traf/trun -> кадры из mdat ----------
 
     private static long u32(byte[] s, int p) {
-        return ((s[p] & 0xffL) << 24) | ((s[p + 1] & 0xffL) << 16) | ((s[p + 2] & 0xffL) << 8) | (s[p + 3] & 0xffL);
+        return ((s[p] & 0xffL) << 24) | ((s[p + 1] & 0xffL) << 16)
+                | ((s[p + 2] & 0xffL) << 8) | (s[p + 3] & 0xffL);
+    }
+
+    private static long u64(byte[] s, int p) {
+        return (u32(s, p) << 32) | u32(s, p + 4);
+    }
+
+    private static int i32(byte[] s, int p) {
+        return (int) u32(s, p);
     }
 
     private static String type(byte[] s, int p) {
@@ -161,7 +170,11 @@ class AacStream implements AudioStream {
             while (pos + 8 <= s.length) {
                 long size = u32(s, pos);
                 int hdr = 8;
-                if (size == 1) { size = (u32(s, pos + 8) << 32) | u32(s, pos + 12); hdr = 16; }
+                if (size == 1) {
+                    if (pos + 16 > s.length) break;
+                    size = u64(s, pos + 8);
+                    hdr = 16;
+                }
                 else if (size == 0) size = s.length - pos;
                 if (size < hdr) break;
                 int end = (int) Math.min(s.length, pos + size);
@@ -182,36 +195,66 @@ class AacStream implements AudioStream {
 
     private static void parseTraf(byte[] s, int moofStart, int p, int end, List<byte[]> out) {
         int defaultSize = 0;
+        long baseDataOffset = moofStart;
+        long nextRunOffset = -1;
         while (p + 8 <= end) {
-            int size = (int) u32(s, p);
-            if (size < 8) break;
+            long boxSize = u32(s, p);
+            if (boxSize < 8 || boxSize > end - p) break;
+            int size = (int) boxSize;
             String t = type(s, p + 4);
             if (t.equals("tfhd")) {
+                if (size < 16) break;
                 int flags = (int) (u32(s, p + 8) & 0xffffff);
-                int q = p + 12 + 4;                           // version/flags + track id
-                if ((flags & 0x01) != 0) q += 8;
-                if ((flags & 0x02) != 0) q += 4;
-                if ((flags & 0x08) != 0) q += 4;
-                if ((flags & 0x10) != 0) defaultSize = (int) u32(s, q);
+                int q = p + 16; // box header + version/flags + track id
+                if ((flags & 0x000001) != 0) {
+                    if (q + 8 > p + size) break;
+                    baseDataOffset = u64(s, q);
+                    q += 8;
+                } else if ((flags & 0x020000) != 0) {
+                    // default-base-is-moof: trun offsets are relative to moof.
+                    baseDataOffset = moofStart;
+                }
+                if ((flags & 0x000002) != 0) q += 4; // sample description index
+                if ((flags & 0x000008) != 0) q += 4; // default sample duration
+                if ((flags & 0x000010) != 0) {
+                    if (q + 4 > p + size) break;
+                    defaultSize = (int) u32(s, q);
+                }
             } else if (t.equals("trun")) {
+                if (size < 16) break;
                 int flags = (int) (u32(s, p + 8) & 0xffffff);
                 int q = p + 12;
-                int count = (int) u32(s, q);
+                long countLong = u32(s, q);
+                if (countLong > 100000 || countLong > Integer.MAX_VALUE) break;
+                int count = (int) countLong;
                 q += 4;
-                int dataOffset = 0;
-                if ((flags & 0x01) != 0) { dataOffset = (int) u32(s, q); q += 4; }
-                if ((flags & 0x04) != 0) q += 4;
-                int off = moofStart + dataOffset;
+                long off = nextRunOffset >= 0 ? nextRunOffset : baseDataOffset;
+                if ((flags & 0x01) != 0) {
+                    if (q + 4 > p + size) break;
+                    // trun.data_offset is a SIGNED 32-bit offset from base_data_offset.
+                    off = baseDataOffset + i32(s, q);
+                    q += 4;
+                }
+                if ((flags & 0x04) != 0) q += 4; // first_sample_flags
+                boolean invalid = false;
                 for (int i = 0; i < count; i++) {
                     if ((flags & 0x100) != 0) q += 4;
-                    int sz = defaultSize;
-                    if ((flags & 0x200) != 0) { sz = (int) u32(s, q); q += 4; }
+                    int sampleSize = defaultSize;
+                    if ((flags & 0x200) != 0) {
+                        if (q + 4 > p + size) { invalid = true; break; }
+                        sampleSize = (int) u32(s, q);
+                        q += 4;
+                    }
                     if ((flags & 0x400) != 0) q += 4;
                     if ((flags & 0x800) != 0) q += 4;
-                    if (sz <= 0 || off < 0 || off + sz > s.length) return;
-                    out.add(Arrays.copyOfRange(s, off, off + sz));
-                    off += sz;
+                    if (q > p + size || sampleSize <= 0 || off < 0
+                            || off + sampleSize > s.length) { invalid = true; break; }
+                    int sampleStart = (int) off;
+                    out.add(Arrays.copyOfRange(s, sampleStart, sampleStart + sampleSize));
+                    off += sampleSize;
                 }
+                if (invalid) return;
+                nextRunOffset = off;
             }
             p += size;
         }
