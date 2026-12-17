@@ -71,6 +71,7 @@ class AacStream implements AudioStream {
         byte[] all = out.toByteArray();
         pcm = BufferUtils.createByteBuffer(all.length).order(ByteOrder.LITTLE_ENDIAN);
         pcm.put(all).flip();
+        dumpWav(all);
         double audioSec = samples / (double) (rate == 0 ? 44100 : rate);
         double took = (System.nanoTime() - t0) / 1e9;
         com.mojang.logging.LogUtils.getLogger().info(
@@ -79,6 +80,26 @@ class AacStream implements AudioStream {
     }
 
     // ---------- декодирование ----------
+
+    /** Диагностика: сохраняет декодированный звук в <папка игры>/radiomod_debug.wav, чтобы послушать вне игры. */
+    private void dumpWav(byte[] pcmBytes) {
+        try {
+            java.nio.file.Path path = net.neoforged.fml.loading.FMLPaths.GAMEDIR.get().resolve("radiomod_debug.wav");
+            int sr = rate == 0 ? 44100 : rate;
+            ByteBuffer h = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN);
+            h.put("RIFF".getBytes()).putInt(36 + pcmBytes.length).put("WAVE".getBytes());
+            h.put("fmt ".getBytes()).putInt(16).putShort((short) 1).putShort((short) 1)
+                    .putInt(sr).putInt(sr * 2).putShort((short) 2).putShort((short) 16);
+            h.put("data".getBytes()).putInt(pcmBytes.length);
+            try (java.io.OutputStream o = java.nio.file.Files.newOutputStream(path)) {
+                o.write(h.array());
+                o.write(pcmBytes);
+            }
+            com.mojang.logging.LogUtils.getLogger().info("Radio: debug WAV saved to {}", path);
+        } catch (Exception e) {
+            com.mojang.logging.LogUtils.getLogger().warn("Radio: could not save debug WAV", e);
+        }
+    }
 
     private short[] nextPcm() {
         while (next < frames.size()) {
