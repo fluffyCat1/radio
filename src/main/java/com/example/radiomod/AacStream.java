@@ -109,11 +109,31 @@ class AacStream implements AudioStream {
                 failedFrames++;
                 continue;                                   // битый кадр пропускаем
             }
+            // JAAD may resize/replace SampleBuffer.data for every decoded frame.
+            // Treat the reported PCM format as authoritative; never interpret an
+            // unsupported sample format as 16-bit PCM (that creates periodic noise/silence).
             byte[] d = sb.getData();
-            int ch = Math.max(1, sb.getChannels());
+            int ch = sb.getChannels();
+            int bits = sb.getBitsPerSample();
+            int sampleRate = sb.getSampleRate();
+            if (d == null || d.length == 0) {
+                failedFrames++;
+                continue;
+            }
+            if (bits != 16 || ch < 1 || ch > 2 || sampleRate < 8000 || sampleRate > 192000
+                    || (d.length % (2 * ch)) != 0) {
+                failedFrames++;
+                com.mojang.logging.LogUtils.getLogger().warn(
+                        "Radio: unsupported AAC PCM frame: bytes={}, rate={}, channels={}, bits={}",
+                        d.length, sampleRate, ch, bits);
+                continue;
+            }
             int n = d.length / 2 / ch;
-            if (n == 0) continue;
-            rate = sb.getSampleRate();
+            if (n == 0) {
+                failedFrames++;
+                continue;
+            }
+            rate = sampleRate;
             boolean be = sb.isBigEndian();
             short[] out = new short[n];
             for (int i = 0; i < n; i++) {
@@ -212,7 +232,8 @@ class AacStream implements AudioStream {
                 if (size == 1) { size = (u32(s, pos + 8) << 32) | u32(s, pos + 12); hdr = 16; }
                 else if (size == 0) size = s.length - pos;
                 if (size < hdr) break;
-                int end = (int) Math.min(s.length, pos + size);
+                if (size > s.length - pos) break;
+                int end = (int) (pos + size);
                 if (type(s, pos + 4).equals("moof")) parseMoof(s, pos, pos + hdr, end, out);
                 pos = end;
             }
@@ -221,9 +242,10 @@ class AacStream implements AudioStream {
 
     private static void parseMoof(byte[] s, int moofStart, int p, int end, List<byte[]> out) {
         while (p + 8 <= end) {
-            int size = (int) u32(s, p);
-            if (size < 8) break;
-            if (type(s, p + 4).equals("traf")) parseTraf(s, moofStart, p + 8, Math.min(end, p + size), out);
+            long boxSize = u32(s, p);
+            if (boxSize < 8 || boxSize > end - p) break;
+            int size = (int) boxSize;
+            if (type(s, p + 4).equals("traf")) parseTraf(s, moofStart, p + 8, p + size, out);
             p += size;
         }
     }
@@ -231,8 +253,9 @@ class AacStream implements AudioStream {
     private static void parseTraf(byte[] s, int moofStart, int p, int end, List<byte[]> out) {
         int defaultSize = 0;
         while (p + 8 <= end) {
-            int size = (int) u32(s, p);
-            if (size < 8) break;
+            long boxSize = u32(s, p);
+            if (boxSize < 8 || boxSize > end - p) break;
+            int size = (int) boxSize;
             String t = type(s, p + 4);
             if (t.equals("tfhd")) {
                 int flags = (int) (u32(s, p + 8) & 0xffffff);
@@ -256,7 +279,7 @@ class AacStream implements AudioStream {
                     if ((flags & 0x200) != 0) { sz = (int) u32(s, q); q += 4; }
                     if ((flags & 0x400) != 0) q += 4;
                     if ((flags & 0x800) != 0) q += 4;
-                    if (sz <= 0 || off < 0 || off + sz > s.length) return;
+                    if (sz <= 0 || off < 0 || off > s.length || sz > s.length - off) return;
                     out.add(Arrays.copyOfRange(s, off, off + sz));
                     off += sz;
                 }
