@@ -78,7 +78,19 @@ public class RadioClient {
                 return;
             }
             updateVolume();
+            if (volume < dbgMin) dbgMin = volume;
+            if (volume > dbgMax) dbgMax = volume;
+            if (++dbgTicks >= 100) {
+                com.mojang.logging.LogUtils.getLogger().info(
+                        "Radio: 100 ticks took {} ms, volume min={} max={}",
+                        (System.nanoTime() - dbgT0) / 1_000_000, dbgMin, dbgMax);
+                dbgTicks = 0; dbgMin = 9f; dbgMax = -1f; dbgT0 = System.nanoTime();
+            }
         }
+
+        private int dbgTicks;
+        private float dbgMin = 9f, dbgMax = -1f;
+        private long dbgT0 = System.nanoTime();
 
         @Override
         public boolean canStartSilent() { return true; }
