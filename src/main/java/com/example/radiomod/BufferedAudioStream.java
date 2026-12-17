@@ -62,8 +62,6 @@ final class BufferedAudioStream implements AudioStream {
             try { queue.put(EOF); } catch (InterruptedException ignored) {
                 Thread.currentThread().interrupt();
             }
-        } finally {
-            if (closed) source.close();
         }
     }
 
@@ -107,11 +105,11 @@ final class BufferedAudioStream implements AudioStream {
     }
 
     @Override
-    public void close() {
+    public void close() throws IOException {
         closed = true;
         worker.interrupt();
-        source.close();
         queue.clear();
         queue.offer(EOF);
+        source.close();
     }
 }
