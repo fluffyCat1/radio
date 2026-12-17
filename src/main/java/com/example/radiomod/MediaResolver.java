@@ -70,12 +70,32 @@ class MediaResolver {
         }
     }
 
+    /** Есть ли у трека полноценный (не превью, не зашифрованный) MP3-поток. */
+    private static boolean hasMp3(JsonObject t) {
+        JsonObject media = t.getAsJsonObject("media");
+        if (media == null || !media.has("transcodings")) return false;
+        for (JsonElement e : media.getAsJsonArray("transcodings")) {
+            JsonObject tc = e.getAsJsonObject();
+            if (tc.has("snipped") && tc.get("snipped").getAsBoolean()) continue;
+            JsonObject f = tc.getAsJsonObject("format");
+            if (str(f, "mime_type").startsWith("audio/mpeg") && !str(f, "protocol").contains("encrypted"))
+                return true;
+        }
+        return false;
+    }
+
+    // Берём первый результат с MP3: AAC через JAAD даёт рывки. Если MP3 нет ни у кого, берём первый подходящий.
     private static JsonObject search(String query) throws IOException {
-        JsonArray found = api("search/tracks", "limit=5&q=" + enc(query)).getAsJsonArray("collection");
+        JsonArray found = api("search/tracks", "limit=10&q=" + enc(query)).getAsJsonArray("collection");
+        JsonObject fallback = null;
         for (JsonElement e : found) {
             JsonObject t = e.getAsJsonObject();
-            if ("track".equals(str(t, "kind")) && !"SNIPPET".equals(str(t, "policy"))) return t;
+            String policy = str(t, "policy");
+            if (!"track".equals(str(t, "kind")) || policy.equals("SNIP") || policy.equals("BLOCK")) continue;
+            if (hasMp3(t)) return t;
+            if (fallback == null) fallback = t;
         }
+        if (fallback != null) return fallback;
         throw new IOException("трек «" + query + "» не найден на SoundCloud");
     }
 
@@ -87,6 +107,7 @@ class MediaResolver {
         if (media != null) {
             for (JsonElement e : media.getAsJsonArray("transcodings")) {
                 JsonObject tc = e.getAsJsonObject();
+                if (tc.has("snipped") && tc.get("snipped").getAsBoolean()) continue;
                 JsonObject f = tc.getAsJsonObject("format");
                 String protocol = str(f, "protocol");
                 String mime = str(f, "mime_type");
