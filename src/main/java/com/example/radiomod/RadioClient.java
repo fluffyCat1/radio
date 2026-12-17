@@ -105,7 +105,11 @@ public class RadioClient {
                     double skip = Math.max(0, level.getGameTime() - start) / 20.0;
                     // Decode ahead on a dedicated worker so MP3/AAC frame decoding
                     // never stalls Minecraft's real-time audio thread.
-                    return new BufferedAudioStream(source.open(skip));
+                    AudioStream decoded = source.open(skip);
+                    // AAC is decoded completely into RAM by AacStream before this point.
+                    // Adding another producer/consumer queue only creates an unnecessary
+                    // synchronization boundary on the real-time mixer thread.
+                    return decoded instanceof AacStream ? decoded : new BufferedAudioStream(decoded);
                 } catch (Exception e) {
                     com.mojang.logging.LogUtils.getLogger().error("Radio: не удалось загрузить {}", url, e);
                     var mc = Minecraft.getInstance();

@@ -13,7 +13,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
-/** AAC из фрагментированного MP4 (CMAF): init.mp4 + сегменты .m4s. Декодирует в моно 16 бит. */
+/** AAC из фрагментированного MP4 (CMAF): init.mp4 + сегменты .m4s. Декодирует в interleaved PCM 16-bit LE. */
 class AacStream implements AudioStream {
     private final Decoder decoder;
     private final List<byte[]> frames = new ArrayList<>();
@@ -21,9 +21,10 @@ class AacStream implements AudioStream {
     private final AudioFormat format;
     private int next;
     private int rate;
+    private int channels = 2;
     private short[] pending;
     private int pendingOffset;
-    /** Весь трек, декодированный заранее (моно, 16 бит LE) — воспроизведение не зависит от скорости декодера. */
+    /** Весь трек, декодированный заранее (PCM 16-bit LE) — воспроизведение не зависит от скорости декодера. */
     private ByteBuffer pcm;
     private int failedFrames;
 
@@ -41,11 +42,11 @@ class AacStream implements AudioStream {
         double skipped = 0;
         short[] first;
         while ((first = nextPcm()) != null) {
-            skipped += first.length / (double) rate;
-            if (skipped > skipSeconds) break;
+            skipped += first.length / (double) (Math.max(1, channels) * Math.max(1, rate));
+            if (skipped >= skipSeconds) break;
         }
         pending = first;
-        format = new AudioFormat(rate == 0 ? 44100 : rate, 16, 1, true, false);
+        format = new AudioFormat(rate == 0 ? 44100 : rate, 16, Math.max(1, channels), true, false);
         predecodeAll();
     }
 
@@ -53,7 +54,7 @@ class AacStream implements AudioStream {
         long t0 = System.nanoTime();
         java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(1 << 20);
         byte[] tmp = new byte[8192];
-        long samples = 0;
+        long sampleValues = 0;
         while (pending != null) {
             int n = pending.length - pendingOffset;
             int pos = 0;
@@ -64,7 +65,7 @@ class AacStream implements AudioStream {
                 if (pos == tmp.length) { out.write(tmp, 0, pos); pos = 0; }
             }
             if (pos > 0) out.write(tmp, 0, pos);
-            samples += n;
+            sampleValues += n;
             pending = nextPcm();
             pendingOffset = 0;
         }
@@ -72,7 +73,7 @@ class AacStream implements AudioStream {
         pcm = BufferUtils.createByteBuffer(all.length).order(ByteOrder.LITTLE_ENDIAN);
         pcm.put(all).flip();
         dumpWav(all);
-        double audioSec = samples / (double) (rate == 0 ? 44100 : rate);
+        double audioSec = sampleValues / (double) (Math.max(1, channels) * (rate == 0 ? 44100 : rate));
         double took = (System.nanoTime() - t0) / 1e9;
         com.mojang.logging.LogUtils.getLogger().info(
                 "Radio: AAC decoded {}s of audio in {}s, rate={}, dropped frames={}",
@@ -88,8 +89,9 @@ class AacStream implements AudioStream {
             int sr = rate == 0 ? 44100 : rate;
             ByteBuffer h = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN);
             h.put("RIFF".getBytes()).putInt(36 + pcmBytes.length).put("WAVE".getBytes());
-            h.put("fmt ".getBytes()).putInt(16).putShort((short) 1).putShort((short) 1)
-                    .putInt(sr).putInt(sr * 2).putShort((short) 2).putShort((short) 16);
+            int ch = Math.max(1, channels);
+            h.put("fmt ".getBytes()).putInt(16).putShort((short) 1).putShort((short) ch)
+                    .putInt(sr).putInt(sr * ch * 2).putShort((short) (ch * 2)).putShort((short) 16);
             h.put("data".getBytes()).putInt(pcmBytes.length);
             try (java.io.OutputStream o = java.nio.file.Files.newOutputStream(path)) {
                 o.write(h.array());
@@ -103,27 +105,29 @@ class AacStream implements AudioStream {
 
     private short[] nextPcm() {
         while (next < frames.size()) {
+            int frameIndex = next++;
             try {
-                decoder.decodeFrame(frames.get(next++), sb);
+                decoder.decodeFrame(frames.get(frameIndex), sb);
             } catch (Exception e) {
                 failedFrames++;
-                continue;                                   // битый кадр пропускаем
+                if (failedFrames <= 5) {
+                    com.mojang.logging.LogUtils.getLogger().warn(
+                            "Radio: AAC frame {} of {} failed to decode", frameIndex + 1, frames.size(), e);
+                }
+                continue;
             }
             byte[] d = sb.getData();
             int ch = Math.max(1, sb.getChannels());
             int n = d.length / 2 / ch;
             if (n == 0) continue;
             rate = sb.getSampleRate();
+            channels = ch;
             boolean be = sb.isBigEndian();
-            short[] out = new short[n];
-            for (int i = 0; i < n; i++) {
-                int sum = 0;
-                for (int c = 0; c < ch; c++) {
-                    int idx = (i * ch + c) * 2;
-                    sum += be ? (short) (((d[idx] & 0xff) << 8) | (d[idx + 1] & 0xff))
-                              : (short) (((d[idx + 1] & 0xff) << 8) | (d[idx] & 0xff));
-                }
-                out[i] = (short) (sum / ch);
+            short[] out = new short[n * ch];
+            for (int i = 0; i < out.length; i++) {
+                int idx = i * 2;
+                out[i] = be ? (short) (((d[idx] & 0xff) << 8) | (d[idx + 1] & 0xff))
+                            : (short) (((d[idx + 1] & 0xff) << 8) | (d[idx] & 0xff));
             }
             return out;
         }
@@ -135,7 +139,9 @@ class AacStream implements AudioStream {
 
     @Override
     public ByteBuffer read(int size) {
-        int capacity = Math.max(0, size) & ~1;
+        int frameBytes = Math.max(1, channels) * 2;
+        int capacity = Math.max(0, size);
+        capacity -= capacity % frameBytes;
         if (capacity == 0) return ByteBuffer.allocate(0).order(ByteOrder.LITTLE_ENDIAN);
         int n = Math.min(capacity, pcm.remaining());
         if (n <= 0) return null;
