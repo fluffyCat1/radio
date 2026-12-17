@@ -81,7 +81,7 @@ final class Hls {
                 for (int j = i + 1; j < lines.length; j++) {
                     String l = lines[j].trim();
                     if (!l.isEmpty() && !l.startsWith("#"))
-                        return readPlaylist(base.resolve(l).toString());
+                        return readPlaylist(resolveChild(base, l));
                 }
             }
             throw new IOException("пустой HLS-плейлист");
@@ -94,12 +94,22 @@ final class Hls {
                 throw new IOException("зашифрованный HLS не поддерживается");
             if (l.startsWith("#EXT-X-MAP")) {
                 Matcher m = MAP_URI.matcher(l);
-                if (m.find()) initUrl = base.resolve(m.group(1)).toString();
+                if (m.find()) initUrl = resolveChild(base, m.group(1));
             } else if (!l.isEmpty() && !l.startsWith("#")) {
-                urls.add(base.resolve(l).toString());
+                urls.add(resolveChild(base, l));
             }
         }
         return new Playlist(initUrl, urls);
+    }
+
+
+    /** Resolve a playlist child while preserving signed query parameters on relative URLs. */
+    private static String resolveChild(URI base, String child) {
+        URI relative = URI.create(child);
+        URI resolved = base.resolve(relative);
+        if (relative.isAbsolute() || relative.getRawQuery() != null || base.getRawQuery() == null) return resolved.toString();
+        String value = resolved.toASCIIString();
+        return value + (value.contains("?") ? "&" : "?") + base.getRawQuery();
     }
 
     static Media fetch(String playlistUrl) throws IOException {
@@ -112,7 +122,7 @@ final class Hls {
                 if (!lines[i].startsWith("#EXT-X-STREAM-INF")) continue;
                 for (int j = i + 1; j < lines.length; j++) {
                     String l = lines[j].trim();
-                    if (!l.isEmpty() && !l.startsWith("#")) return fetch(base.resolve(l).toString());
+                    if (!l.isEmpty() && !l.startsWith("#")) return fetch(resolveChild(base, l));
                 }
             }
             throw new IOException("пустой HLS-плейлист");
@@ -126,9 +136,9 @@ final class Hls {
                 throw new IOException("зашифрованный HLS не поддерживается");
             if (l.startsWith("#EXT-X-MAP")) {
                 Matcher m = MAP_URI.matcher(l);
-                if (m.find()) initUrl = base.resolve(m.group(1)).toString();
+                if (m.find()) initUrl = resolveChild(base, m.group(1));
             } else if (!l.isEmpty() && !l.startsWith("#")) {
-                urls.add(base.resolve(l).toString());
+                urls.add(resolveChild(base, l));
             }
         }
         if (urls.isEmpty()) throw new IOException("в HLS-плейлисте нет сегментов");

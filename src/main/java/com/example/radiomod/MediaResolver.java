@@ -28,6 +28,14 @@ class MediaResolver {
         return skip -> new Mp3Stream(Hls.openMp3Stream(url), skip);
     }
 
+    private static Source hlsAac(String url) {
+        return skip -> {
+            Hls.Media media = Hls.fetch(url);
+            if (media.init() == null) throw new IOException("SoundCloud AAC HLS не содержит init-сегмент");
+            return new AacStream(media.init(), media.segments(), skip);
+        };
+    }
+
     private static final Set<String> SC_HOSTS = Set.of("soundcloud.com", "www.soundcloud.com", "m.soundcloud.com");
     private static final Set<String> YT_HOSTS = Set.of("youtube.com", "www.youtube.com", "m.youtube.com",
             "music.youtube.com", "youtu.be");
@@ -72,8 +80,8 @@ class MediaResolver {
         }
     }
 
-    /** Есть ли у трека полноценный (не превью, не зашифрованный) MP3-поток. */
-    private static boolean hasMp3(JsonObject t) {
+    /** Есть ли у трека полноценный поток, который умеет декодировать мод. */
+    private static boolean hasSupportedAudio(JsonObject t) {
         JsonObject media = t.getAsJsonObject("media");
         if (media == null || !media.has("transcodings")) return false;
         for (JsonElement e : media.getAsJsonArray("transcodings")) {
@@ -82,15 +90,14 @@ class MediaResolver {
             JsonObject f = tc.getAsJsonObject("format");
             String mime = str(f, "mime_type");
             String protocol = str(f, "protocol");
-            if (!protocol.contains("encrypted")
-                    && (mime.equals("audio/mpeg") || mime.startsWith("audio/mpeg;")
-                    || mime.equals("audio/mpegurl") || mime.equals("application/vnd.apple.mpegurl")))
-                return true;
+            if (!protocol.contains("encrypted") && (
+                    (protocol.equals("hls") && mime.startsWith("audio/mp4"))
+                    || mime.equals("audio/mpeg") || mime.startsWith("audio/mpeg;"))) return true;
         }
         return false;
     }
 
-    // Предпочитаем результат с доступным MP3/HLS-MP3; AAC/Opus не выбираем, поскольку этот путь отключён.
+    // Предпочитаем треки с поддерживаемым AAC HLS или MP3-потоком.
     private static JsonObject search(String query) throws IOException {
         JsonArray found = api("search/tracks", "limit=10&q=" + enc(query)).getAsJsonArray("collection");
         JsonObject fallback = null;
@@ -98,7 +105,7 @@ class MediaResolver {
             JsonObject t = e.getAsJsonObject();
             String policy = str(t, "policy");
             if (!"track".equals(str(t, "kind")) || policy.equals("SNIP") || policy.equals("BLOCK")) continue;
-            if (hasMp3(t)) return t;
+            if (hasSupportedAudio(t)) return t;
             if (fallback == null) fallback = t;
         }
         if (fallback != null) return fallback;
@@ -106,52 +113,82 @@ class MediaResolver {
     }
 
     private static Source track(JsonObject t) throws IOException {
-        JsonObject progressive = null, hlsMp3 = null, hlsMpegUrl = null;
-        boolean encrypted = false;
+        // Search/resolve payloads can contain stale playback metadata. Re-fetch the track
+        // before requesting a short-lived SoundCloud playback URL.
+        t = refreshTrack(t);
+        JsonObject aacHls = null, progressive = null, hlsMp3 = null;
         StringBuilder seen = new StringBuilder();
         JsonObject media = t.getAsJsonObject("media");
-        if (media != null) {
+        if (media != null && media.has("transcodings")) {
             for (JsonElement e : media.getAsJsonArray("transcodings")) {
                 JsonObject tc = e.getAsJsonObject();
                 if (tc.has("snipped") && tc.get("snipped").getAsBoolean()) continue;
                 JsonObject f = tc.getAsJsonObject("format");
                 String protocol = str(f, "protocol");
                 String mime = str(f, "mime_type");
-                seen.append(protocol).append(' ').append(mime).append("; ");
-                if (protocol.contains("encrypted")) encrypted = true;
-                boolean isMp3 = mime.equals("audio/mpeg") || mime.startsWith("audio/mpeg;");
-                if (protocol.equals("progressive") && isMp3) {
+                String preset = str(tc, "preset");
+                seen.append(protocol).append(' ').append(mime).append(" [").append(preset).append("]; ");
+                if (protocol.contains("encrypted")) continue;
+                if (protocol.equals("hls") && mime.startsWith("audio/mp4")) {
+                    if (aacHls == null || preset.contains("160")) aacHls = tc;
+                } else if (protocol.equals("progressive")
+                        && (mime.equals("audio/mpeg") || mime.startsWith("audio/mpeg;"))) {
                     if (progressive == null) progressive = tc;
-                } else if (protocol.equals("hls") && isMp3) {
+                } else if (protocol.equals("hls")
+                        && (mime.equals("audio/mpeg") || mime.startsWith("audio/mpeg;"))) {
                     if (hlsMp3 == null) hlsMp3 = tc;
-                } else if (protocol.equals("hls") && (mime.equals("audio/mpegurl") || mime.equals("application/vnd.apple.mpegurl"))) {
-                    if (hlsMpegUrl == null) hlsMpegUrl = tc;
                 }
+                // audio/mpegurl намеренно не считаем MP3: в актуальной выдаче SoundCloud
+                // это legacy/ABR-транскодирование, которое после миграции часто возвращает 404.
             }
         }
         com.mojang.logging.LogUtils.getLogger().info("Radio: transcodings: {}", seen);
         String auth = str(t, "track_authorization");
-        try {
-            if (progressive != null) return mp3(streamUrl(progressive, auth));
-            if (hlsMp3 != null) return hlsMp3(streamUrl(hlsMp3, auth));
-            if (hlsMpegUrl != null) return hlsMp3(streamUrl(hlsMpegUrl, auth));
-        } catch (IOException e) {
-            if (encrypted && e.getMessage() != null && e.getMessage().contains("HTTP 404"))
-                throw new IOException("трек защищён SoundCloud (только зашифрованный HLS), его нельзя проиграть");
-            throw e;
+        if (aacHls != null) return hlsAac(streamUrl(aacHls, auth));
+        if (progressive != null) return mp3(streamUrl(progressive, auth));
+        if (hlsMp3 != null) return hlsMp3(streamUrl(hlsMp3, auth));
+        throw new IOException("у трека нет поддерживаемого незашифрованного AAC HLS или MP3-потока; SoundCloud может ограничивать внешнее воспроизведение");
+    }
+
+    private static JsonObject refreshTrack(JsonObject track) {
+        String id = str(track, "id");
+        if (id.isBlank()) {
+            String urn = str(track, "urn");
+            int colon = urn.lastIndexOf(':');
+            if (colon >= 0 && colon + 1 < urn.length()) id = urn.substring(colon + 1);
         }
-        throw new IOException("у трека нет доступного MP3-потока (SoundCloud может предоставлять только AAC/Opus или защищённый поток)");
+        if (id.isBlank()) return track;
+        try {
+            JsonObject fresh = api("tracks/" + enc(id), "");
+            if (fresh.has("media") && fresh.get("media").isJsonObject()) return fresh;
+        } catch (IOException ignored) {
+            // Keep the resolve/search payload as a compatibility fallback.
+        }
+        return track;
     }
 
     private static String streamUrl(JsonObject transcoding, String auth) throws IOException {
-        JsonObject s = fetchJson(str(transcoding, "url") + "?client_id=" + clientId()
-                + (auth.isEmpty() ? "" : "&track_authorization=" + enc(auth)));
-        return str(s, "url");
+        String endpoint = str(transcoding, "url");
+        if (endpoint.isBlank()) throw new IOException("SoundCloud не вернул URL транскодирования");
+        String separator = endpoint.contains("?") ? "&" : "?";
+        String request = endpoint + separator + "client_id=" + enc(clientId())
+                + (auth.isBlank() ? "" : "&track_authorization=" + enc(auth));
+        try {
+            JsonObject response = fetchJson(request);
+            String resolved = str(response, "url");
+            if (resolved.isBlank()) throw new IOException("SoundCloud не вернул playback URL");
+            return resolved;
+        } catch (IOException e) {
+            if (e.getMessage() != null && e.getMessage().contains("HTTP 404") && auth.isBlank())
+                throw new IOException("SoundCloud вернул 404 при выдаче потока: у трека отсутствует track_authorization; поток может быть ограничен", e);
+            throw e;
+        }
     }
 
     /** Запрос к api-v2; при протухшем client_id получаем новый и повторяем один раз. */
     private static JsonObject api(String path, String params) throws IOException {
-        String base = "https://api-v2.soundcloud.com/" + path + "?" + params + "&client_id=";
+        String base = "https://api-v2.soundcloud.com/" + path + "?"
+                + (params == null || params.isBlank() ? "" : params + "&") + "client_id=";
         try {
             return fetchJson(base + clientId());
         } catch (IOException e) {

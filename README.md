@@ -27,6 +27,15 @@ NeoForged Discord: https://discord.neoforged.net/
 
 ## Audio streaming
 
-Direct MP3 URLs are read from an HTTP response stream instead of being downloaded as a complete file. SoundCloud progressive MP3 and supported HLS MP3 playlists use the same incremental MP3 decoder. HLS playlists are fetched first; media segments are requested one at a time as the decoder consumes them. A bounded PCM queue is prefilled before Minecraft receives the audio stream, so network and decoder work stays off the real-time mixer thread.
+Direct MP3 URLs are read from an HTTP response stream instead of being downloaded as a complete file. SoundCloud AAC HLS is resolved through its current playback endpoint; AAC init/media fragments are downloaded and decoded before playback. A bounded PCM queue is prefilled before Minecraft receives the audio stream, so decoder work stays off the real-time mixer thread. Legacy `audio/mpegurl` is not assumed to be MP3.
 
-Spotify URLs are resolved to track metadata and searched on SoundCloud; Spotify's protected audio stream is not accessed. Tracks for which SoundCloud exposes only AAC/Opus or encrypted media are not playable by this MP3 streaming path.
+Spotify URLs are resolved to track metadata and searched on SoundCloud; Spotify's protected audio stream is not accessed. Tracks for which SoundCloud exposes only encrypted media or blocks external playback are not playable.
+
+
+## SoundCloud streaming update (1.0.2)
+
+- Prefer the current AAC HLS `audio/mp4` transcoding rather than treating the legacy `audio/mpegurl` playlist as MP3.
+- Refresh SoundCloud track metadata before requesting a playback URL.
+- Preserve signed query parameters when resolving relative HLS playlist entries.
+- Decode AAC HLS fragments with the updated JAADec dependency; direct MP3 URLs continue to use the MP3 streaming path.
+- Spotify URLs still resolve by title search on SoundCloud; Spotify-protected audio is not downloaded or decoded.
