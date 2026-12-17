@@ -12,10 +12,12 @@ import java.util.concurrent.BlockingQueue;
  * Decouples MP3/AAC decoding from Minecraft's audio thread.
  * A background worker decodes ahead into a bounded queue; read() waits for
  * complete mixer buffers instead of exposing temporary decoder underruns.
+ * The queue holds roughly 11.9 seconds of 44.1 kHz mono 16-bit PCM, giving
+ * the decoder substantial scheduling headroom after the source was preloaded.
  */
 final class BufferedAudioStream implements AudioStream {
     private static final int CHUNK_SIZE = 16 * 1024;
-    private static final int QUEUE_CHUNKS = 12;
+    private static final int QUEUE_CHUNKS = 64;
     private static final Object EOF = new Object();
 
     private final AudioStream source;
