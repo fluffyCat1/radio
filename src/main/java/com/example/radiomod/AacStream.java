@@ -23,6 +23,9 @@ class AacStream implements AudioStream {
     private int rate;
     private short[] pending;
     private int pendingOffset;
+    /** Весь трек, декодированный заранее (моно, 16 бит LE) — воспроизведение не зависит от скорости декодера. */
+    private ByteBuffer pcm;
+    private int failedFrames;
 
     AacStream(byte[] init, List<byte[]> segments, double skipSeconds) throws IOException {
         try {
@@ -43,6 +46,36 @@ class AacStream implements AudioStream {
         }
         pending = first;
         format = new AudioFormat(rate == 0 ? 44100 : rate, 16, 1, true, false);
+        predecodeAll();
+    }
+
+    private void predecodeAll() {
+        long t0 = System.nanoTime();
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(1 << 20);
+        byte[] tmp = new byte[8192];
+        long samples = 0;
+        while (pending != null) {
+            int n = pending.length - pendingOffset;
+            int pos = 0;
+            for (int i = 0; i < n; i++) {
+                short v = pending[pendingOffset + i];
+                tmp[pos++] = (byte) v;
+                tmp[pos++] = (byte) (v >> 8);
+                if (pos == tmp.length) { out.write(tmp, 0, pos); pos = 0; }
+            }
+            if (pos > 0) out.write(tmp, 0, pos);
+            samples += n;
+            pending = nextPcm();
+            pendingOffset = 0;
+        }
+        byte[] all = out.toByteArray();
+        pcm = BufferUtils.createByteBuffer(all.length).order(ByteOrder.LITTLE_ENDIAN);
+        pcm.put(all).flip();
+        double audioSec = samples / (double) (rate == 0 ? 44100 : rate);
+        double took = (System.nanoTime() - t0) / 1e9;
+        com.mojang.logging.LogUtils.getLogger().info(
+                "Radio: AAC decoded {}s of audio in {}s, rate={}, dropped frames={}",
+                String.format("%.1f", audioSec), String.format("%.2f", took), rate, failedFrames);
     }
 
     // ---------- декодирование ----------
@@ -52,6 +85,7 @@ class AacStream implements AudioStream {
             try {
                 decoder.decodeFrame(frames.get(next++), sb);
             } catch (Exception e) {
+                failedFrames++;
                 continue;                                   // битый кадр пропускаем
             }
             byte[] d = sb.getData();
@@ -80,24 +114,17 @@ class AacStream implements AudioStream {
 
     @Override
     public ByteBuffer read(int size) {
-        // AudioFormat объявлен little-endian. Храним позицию внутри кадра,
-        // чтобы каждый read() возвращал не больше запрошенного и не терял хвост кадра.
         int capacity = Math.max(0, size) & ~1;
         if (capacity == 0) return ByteBuffer.allocate(0).order(ByteOrder.LITTLE_ENDIAN);
-
-        ByteBuffer buf = BufferUtils.createByteBuffer(capacity).order(ByteOrder.LITTLE_ENDIAN);
-        while (buf.remaining() >= 2 && pending != null) {
-            while (pendingOffset < pending.length && buf.remaining() >= 2) {
-                buf.putShort(pending[pendingOffset++]);
-            }
-            if (pendingOffset >= pending.length) {
-                pending = nextPcm();
-                pendingOffset = 0;
-            }
-        }
-        if (buf.position() == 0) return null;
-        buf.flip();
-        return buf;
+        int n = Math.min(capacity, pcm.remaining());
+        if (n <= 0) return null;
+        ByteBuffer out = BufferUtils.createByteBuffer(n).order(ByteOrder.LITTLE_ENDIAN);
+        int oldLimit = pcm.limit();
+        pcm.limit(pcm.position() + n);
+        out.put(pcm);
+        pcm.limit(oldLimit);
+        out.flip();
+        return out;
     }
 
     @Override
