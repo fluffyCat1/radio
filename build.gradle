@@ -2,7 +2,7 @@ plugins {
     id 'java-library'
     id 'net.neoforged.moddev' version '2.0.78'
 }
-version = '1.0.2'
+version = '1.0.3'
 group = 'com.example.radiomod'
 base { archivesName = 'radiomod' }
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)
@@ -26,9 +26,9 @@ dependencies {
     jarJar(implementation('javazoom:jlayer:[1.0.1,)')) {
         version { prefer '1.0.1' }
     }
-    jarJar(implementation('com.tianscar.javasound:jaad:[0.9.4,)')) {
-        version { prefer '0.9.4' }
+    jarJar(implementation('de.sfuhrm:jaad:[0.8.7,)')) {
+        version { prefer '0.8.7' }
     }
     additionalRuntimeClasspath 'javazoom:jlayer:1.0.1'
-    additionalRuntimeClasspath 'com.tianscar.javasound:jaad:0.9.4'
+    additionalRuntimeClasspath 'de.sfuhrm:jaad:0.8.7'
 }

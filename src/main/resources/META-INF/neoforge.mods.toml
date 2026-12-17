@@ -4,6 +4,6 @@ license="MIT"
 
 [[mods]]
 modId="radiomod"
-version="1.0.2"
+version="1.0.3"
 displayName="Radio"
 description="Radio that plays an MP3 link to players within 50 blocks."
