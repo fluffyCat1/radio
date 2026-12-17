@@ -26,6 +26,7 @@ final class BufferedAudioStream implements AudioStream {
     private volatile boolean closed;
     private ByteBuffer current;
     private IOException failure;
+    private boolean eof;
 
     BufferedAudioStream(AudioStream source) {
         this.source = source;
@@ -80,6 +81,11 @@ final class BufferedAudioStream implements AudioStream {
         ByteBuffer result = ByteBuffer.allocateDirect(wanted);
         while (result.hasRemaining()) {
             if (current == null || !current.hasRemaining()) {
+                if (eof) {                      // EOF уже получен раньше: больше не ждём очередь
+                    if (result.position() == 0 && failure != null) throw failure;
+                    if (result.position() == 0) return null;
+                    break;
+                }
                 Object item;
                 try {
                     item = queue.take();
@@ -88,6 +94,7 @@ final class BufferedAudioStream implements AudioStream {
                     throw new IOException("чтение аудио прервано", e);
                 }
                 if (item == EOF) {
+                    eof = true;
                     if (result.position() == 0 && failure != null) throw failure;
                     if (result.position() == 0) return null;
                     break;
