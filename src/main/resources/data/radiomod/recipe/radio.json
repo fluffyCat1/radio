@@ -1,0 +1,1 @@
+{"type":"minecraft:crafting_shaped","pattern":["III","INI","IRI"],"key":{"I":{"item":"minecraft:iron_ingot"},"N":{"item":"minecraft:note_block"},"R":{"item":"minecraft:redstone"}},"result":{"id":"radiomod:radio","count":1}}

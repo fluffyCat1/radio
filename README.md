@@ -23,3 +23,10 @@ Additional Resources:
 ==========
 Community Documentation: https://docs.neoforged.net/  
 NeoForged Discord: https://discord.neoforged.net/
+
+
+## Audio streaming
+
+Direct MP3 URLs are read from an HTTP response stream instead of being downloaded as a complete file. SoundCloud progressive MP3 and supported HLS MP3 playlists use the same incremental MP3 decoder. HLS playlists are fetched first; media segments are requested one at a time as the decoder consumes them. A bounded PCM queue is prefilled before Minecraft receives the audio stream, so network and decoder work stays off the real-time mixer thread.
+
+Spotify URLs are resolved to track metadata and searched on SoundCloud; Spotify's protected audio stream is not accessed. Tracks for which SoundCloud exposes only AAC/Opus or encrypted media are not playable by this MP3 streaming path.
