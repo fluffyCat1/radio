@@ -2,7 +2,7 @@ plugins {
     id 'java-library'
     id 'net.neoforged.moddev' version '2.0.78'
 }
-version = '1.0.3'
+version = '1.0.5'
 group = 'com.example.radiomod'
 base { archivesName = 'radiomod' }
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)

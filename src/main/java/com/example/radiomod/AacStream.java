@@ -136,14 +136,14 @@ class AacStream implements AudioStream {
             rate = sampleRate;
             boolean be = sb.isBigEndian();
             short[] out = new short[n];
+            // Minecraft's positional radio is mono. Averaging L+R can cancel
+            // anti-phase stereo content (including much of the music signal),
+            // producing apparent dropouts although every AAC frame decoded.
+            // Keep the left channel instead of destructively summing channels.
             for (int i = 0; i < n; i++) {
-                int sum = 0;
-                for (int c = 0; c < ch; c++) {
-                    int idx = (i * ch + c) * 2;
-                    sum += be ? (short) (((d[idx] & 0xff) << 8) | (d[idx + 1] & 0xff))
-                              : (short) (((d[idx + 1] & 0xff) << 8) | (d[idx] & 0xff));
-                }
-                out[i] = (short) (sum / ch);
+                int idx = (i * ch) * 2;
+                out[i] = be ? (short) (((d[idx] & 0xff) << 8) | (d[idx + 1] & 0xff))
+                            : (short) (((d[idx + 1] & 0xff) << 8) | (d[idx] & 0xff));
             }
             return out;
         }
