@@ -134,6 +134,12 @@ class MediaResolver {
             if (hlsAac != null) {
                 Hls.Media m = Hls.fetch(streamUrl(hlsAac, auth));
                 if (m.init() == null) throw new IOException("AAC в формате .ts пока не поддерживается");
+                // диагностика: исходный AAC до декодирования
+                try (var o = java.nio.file.Files.newOutputStream(
+                        net.neoforged.fml.loading.FMLPaths.GAMEDIR.get().resolve("radiomod_debug.mp4"))) {
+                    o.write(m.init());
+                    for (byte[] s : m.segments()) o.write(s);
+                }
                 return skip -> new AacStream(m.init(), m.segments(), skip);
             }
         } catch (IOException e) {
