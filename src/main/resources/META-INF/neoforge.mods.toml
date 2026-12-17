@@ -1,9 +1,0 @@
-modLoader="javafml"
-loaderVersion="[4,)"
-license="MIT"
-
-[[mods]]
-modId="radiomod"
-version="1.0.0"
-displayName="Radio"
-description="Radio that plays an MP3 link to players within 50 blocks."
